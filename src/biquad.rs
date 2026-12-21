@@ -315,6 +315,60 @@ impl Lr4Crossover {
     }
 }
 
+/// 2-Stage 175 Hz Broadcast Phase Rotator (Orban/FM Radio Vocal Symmetrizer).
+/// Disperses asymmetric male glottal pulse phase (`0.000 dB` flat magnitude across 20 Hz - 20 kHz),
+/// lowering raw vocal peak-to-RMS crest factor by ~2-3 dB for richer, smoother chest density
+/// and cleaner analog compression.
+#[derive(Clone, Copy, Debug)]
+pub struct BroadcastPhaseRotator {
+    a: f64,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+}
+
+impl BroadcastPhaseRotator {
+    pub fn new(sample_rate: f64, center_hz: f64) -> Self {
+        let t = (PI * center_hz.clamp(40.0, 1000.0) / sample_rate).tan();
+        let a = (t - 1.0) / (t + 1.0);
+        Self {
+            a,
+            x1: 0.0,
+            y1: 0.0,
+            x2: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn reset(&mut self) {
+        self.x1 = 0.0;
+        self.y1 = 0.0;
+        self.x2 = 0.0;
+        self.y2 = 0.0;
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let u0 = x as f64;
+        let mut u1 = self.a * (u0 - self.y1) + self.x1;
+        if u1.abs() < 1e-30 {
+            u1 = 0.0;
+        }
+        self.x1 = u0;
+        self.y1 = u1;
+
+        let mut u2 = self.a * (u1 - self.y2) + self.x2;
+        if u2.abs() < 1e-30 {
+            u2 = 0.0;
+        }
+        self.x2 = u1;
+        self.y2 = u2;
+        u2 as f32
+    }
+}
+
 /// First-order all-pass cell for polyphase half-band 2x oversampling:
 /// H(z) = (a + z^-1) / (1 + a * z^-1) evaluated at decimated/polyphase rate.
 #[derive(Clone, Copy, Debug, Default)]

@@ -5,10 +5,11 @@
 //! - 100% deterministic IEEE-754 output across repeated runs
 //! - Strictly invariant to host buffer / quantum size (1 sample vs 64 vs 1024)
 
-use crate::biquad::{ButterworthHp4, DcBlocker};
+use crate::biquad::{BroadcastPhaseRotator, ButterworthHp4, DcBlocker};
 use crate::dynamics::{
-    AdaptiveExpander, AdaptiveToneEngine, Fet1176Compressor, LookaheadLimiter, OptoLa2aLeveler,
-    PlosiveGuard, SplitBandDeEsser, StudioSculptEq, UnisonPreamp, VocalRider,
+    AdaptiveExpander, AdaptiveToneEngine, Fet1176Compressor, FoleyTransientCushion,
+    LookaheadLimiter, OptoLa2aLeveler, PlosiveGuard, SplitBandDeEsser, StudioSculptEq,
+    UnisonPreamp, VocalRider,
 };
 use crate::spectral::SpectralDenoiser;
 
@@ -16,6 +17,7 @@ use crate::spectral::SpectralDenoiser;
 pub struct TelemetrySnapshot {
     pub noise_floor_db: f32,
     pub speech_prob: f32,
+    pub foley_prob: f32,
     pub rider_gain_db: f32,
     pub chest_contour_db: f32,
     pub fet_gr_db: f32,
@@ -27,15 +29,17 @@ pub struct TelemetrySnapshot {
 #[derive(Clone)]
 pub struct ApolloProcessor {
     sample_rate: f64,
-    // Stage 1: Subsonic & DC cleanup
+    // Stage 1: Subsonic, DC cleanup, & 2-stage 175 Hz Broadcast Phase Rotator
     dc_blocker: DcBlocker,
     subsonic_hpf: ButterworthHp4,
-    // Stage 2: Low-latency WOLA STFT Adaptive Denoiser & Room De-Reverb
+    phase_rotator: BroadcastPhaseRotator,
+    // Stage 2: Low-latency WOLA STFT Adaptive Denoiser, Foley Detector & Room De-Reverb
     spectral: SpectralDenoiser,
-    // Stage 3: Noise-floor-linked Soft-Knee Downward Expander
+    // Stage 3: Foley-aware Soft-Knee Downward Expander & De-Breath
     expander: AdaptiveExpander,
-    // Stage 4: 115 Hz LR4 Split-Band Plosive Guard
+    // Stage 4: 142 Hz LR4 Split-Band Plosive Guard & Keyboard "Clack-to-Thock" Transient Cushion
     plosive_guard: PlosiveGuard,
+    foley_cushion: FoleyTransientCushion,
     // Stage 5: VAD-Gated Auto-Calibrating Broadcast Vocal Rider
     rider: VocalRider,
     // Stage 6: Automatic Proximity Contour, Dynamic 305 Hz De-Mud, & 4.38 kHz Bite Tamer
@@ -60,9 +64,11 @@ impl ApolloProcessor {
             sample_rate: sr,
             dc_blocker: DcBlocker::new(sr, 16.0),
             subsonic_hpf: ButterworthHp4::new(sr, 78.0),
+            phase_rotator: BroadcastPhaseRotator::new(sr, 175.0),
             spectral: SpectralDenoiser::new(sr),
             expander: AdaptiveExpander::new(sr),
             plosive_guard: PlosiveGuard::new(sr),
+            foley_cushion: FoleyTransientCushion::new(sr),
             rider: VocalRider::new(sr),
             adaptive_tone: AdaptiveToneEngine::new(sr),
             preamp: UnisonPreamp::new(sr),
@@ -77,9 +83,11 @@ impl ApolloProcessor {
     pub fn reset(&mut self) {
         self.dc_blocker.reset();
         self.subsonic_hpf.reset();
+        self.phase_rotator.reset();
         self.spectral.reset();
         self.expander.reset();
         self.plosive_guard.reset();
+        self.foley_cushion.reset();
         self.rider.reset();
         self.adaptive_tone.reset();
         self.preamp.reset();
@@ -107,6 +115,7 @@ impl ApolloProcessor {
         TelemetrySnapshot {
             noise_floor_db: info.noise_floor_db,
             speech_prob: info.speech_prob,
+            foley_prob: info.foley_prob,
             rider_gain_db: self.rider.current_gain_db(),
             chest_contour_db: self.adaptive_tone.chest_boost_db(),
             fet_gr_db: self.fet_1176.gain_reduction_db(),
@@ -126,23 +135,25 @@ impl ApolloProcessor {
             0.0
         };
 
-        // 1. Subsonic rumble & DC elimination (24 dB/oct < 78 Hz)
-        let x1 = self.subsonic_hpf.process(self.dc_blocker.process(x0));
+        // 1. Subsonic rumble & DC elimination (24 dB/oct < 78 Hz) + 175 Hz Broadcast Phase Rotator
+        let x1 = self
+            .phase_rotator
+            .process(self.subsonic_hpf.process(self.dc_blocker.process(x0)));
 
-        // 2. Adaptive WOLA spectral noise & room-reflection suppressor
+        // 2. Adaptive WOLA spectral noise, foley detector & room-reflection suppressor
         let x2 = self.spectral.process_sample(x1);
         let info = self.spectral.frame_info();
 
-        // 3. Noise-floor-linked soft-knee downward expander
+        // 3. Foley-preserving soft-knee downward expander & breath tamer
         let x3 = self.expander.process(x2, info);
 
-        // 4. Dynamic 115 Hz split-band Plosive Guard
+        // 4. Dynamic 142 Hz split-band Plosive Guard
         let x4 = self.plosive_guard.process(x3);
 
-        // 5. Intelligent VAD-gated Broadcast Vocal Rider (-20.5 dBFS target)
+        // 5. Intelligent VAD-gated Broadcast Vocal Rider (-19.5 dBFS target, locked during typing/paper)
         let x5 = self.rider.process(x4, info);
 
-        // 6. Adaptive Proximity Compensation + Dynamic 305 Hz De-Mud + 4.38 kHz Bite Tamer
+        // 6. Adaptive Proximity Compensation + Dynamic 310 Hz De-Mud + 4.45 kHz Bite Tamer
         let x6 = self.adaptive_tone.process(x5, info);
         let chest_db = self.adaptive_tone.chest_boost_db();
 
@@ -155,8 +166,10 @@ impl ApolloProcessor {
         // 9. Neve 1073 Presence, Mid Honk Polish, & Pultec Silky Air
         let x9 = self.sculpt_eq.process(x8);
 
-        // 10. Level-independent relative 4.35 kHz Split-Band De-Esser
-        let x10 = self.deesser.process(x9);
+        // 10. Keyboard "Clack-to-Thock" Transient Cushion + Speech-Gated 4.7 kHz Split-Band De-Esser
+        let x10 = self
+            .deesser
+            .process(self.foley_cushion.process(x9, info), info);
 
         // 11. 1.5 ms Lookahead Broadcast Brickwall Limiter (-1.2 dBFS ceiling)
         self.limiter.process(x10)
@@ -285,5 +298,101 @@ mod tests {
             assert!(out1[i].is_finite());
             assert!(out1[i].abs() <= 0.872, "Limiter ceiling exceeded: {}", out1[i]);
         }
+    }
+
+    #[test]
+    fn test_phase_rotator_flat_magnitude_and_peak_reduction() {
+        let sr = 48000.0;
+        let mut rot = BroadcastPhaseRotator::new(sr, 175.0);
+        for &freq in &[70.0, 150.0, 500.0, 2500.0, 12000.0] {
+            rot.reset();
+            let mut in_sq = 0.0f64;
+            let mut out_sq = 0.0f64;
+            for n in 0..4800 {
+                let x = (2.0 * PI * freq * (n as f64) / sr).sin() as f32;
+                let y = rot.process(x);
+                if n >= 2400 {
+                    in_sq += (x as f64) * (x as f64);
+                    out_sq += (y as f64) * (y as f64);
+                }
+            }
+            let gain = (out_sq / in_sq).sqrt();
+            assert!((gain - 1.0).abs() < 1e-4, "Phase rotator not flat at {freq}: {gain}");
+        }
+
+        // Asymmetric male glottal pulse train (harmonics 1..8 all cosine-aligned -> high +peak)
+        rot.reset();
+        let mut in_peak = 0.0f32;
+        let mut out_peak = 0.0f32;
+        for n in 0..4800 {
+            let t = (n as f64) / sr;
+            let mut x = 0.0f64;
+            for h in 1..=8 {
+                x += (1.0 / (h as f64)) * (2.0 * PI * 140.0 * (h as f64) * t).cos();
+            }
+            let xf = (x * 0.25) as f32;
+            let yf = rot.process(xf);
+            if n >= 2400 {
+                in_peak = in_peak.max(xf.abs());
+                out_peak = out_peak.max(yf.abs());
+            }
+        }
+        assert!(
+            out_peak < in_peak * 0.86,
+            "Expected phase rotator to symmetrize glottal crest: in={in_peak}, out={out_peak}"
+        );
+    }
+
+    #[test]
+    fn test_studio_foley_preservation_and_rider_lock() {
+        let sr = 48000.0;
+        let mut proc = ApolloProcessor::new(sr);
+
+        // 1. Feed 0.4s of normal male voice at -32 dBFS so rider locks onto speech
+        for n in 0..19200 {
+            let t = (n as f64) / sr;
+            let v = 0.022 * (2.0 * PI * 145.0 * t).sin() as f32
+                + 0.016 * (2.0 * PI * 290.0 * t).sin() as f32
+                + 0.008 * (2.0 * PI * 870.0 * t).sin() as f32;
+            let _ = proc.process_sample(v);
+        }
+        let locked_rider_db = proc.telemetry().rider_gain_db;
+        assert!(locked_rider_db > 8.0);
+
+        // 2. Feed 0.25s of stationary room hiss (-60 dBFS)
+        for n in 0..12000 {
+            let noise = 0.0009 * (((n as f64) * 12.9898).sin() * 43758.5453).fract() as f32;
+            let _ = proc.process_sample(noise);
+        }
+
+        // 3. Reset de-esser max tracker test: feed modulated high-freq paper rustle foley (1.2 - 11 kHz)
+        let mut proc_foley = proc.clone();
+        let mut max_foley_prob = 0.0f32;
+        for n in 0..14000usize {
+            let t = (n as f64) / sr;
+            // Amplitude-modulated broadband crisp paper rustle bursts
+            let env = ((2.0 * PI * 19.0 * t).sin().abs().powf(2.2)) as f32;
+            let white = (((n as f64) * 78.233).sin() * 43758.5453).fract() as f32 - 0.5;
+            // High-frequency crisp texture (diff of white noise emphasizes >2 kHz)
+            let prev_white = ((((n.saturating_sub(1)) as f64) * 78.233).sin() * 43758.5453).fract() as f32 - 0.5;
+            let paper = 0.025 * env * (white - prev_white);
+            let _ = proc_foley.process_sample(paper);
+            max_foley_prob = max_foley_prob.max(proc_foley.telemetry().foley_prob);
+        }
+
+        let after_foley_rider_db = proc_foley.telemetry().rider_gain_db;
+        assert!(
+            max_foley_prob > 0.35,
+            "Expected foley detector to recognize paper rustle: max_foley_prob={max_foley_prob}"
+        );
+        assert!(
+            (after_foley_rider_db - locked_rider_db).abs() < 0.8,
+            "Vocal rider drifted during non-vocal foley: before={locked_rider_db}, after={after_foley_rider_db}"
+        );
+        assert!(
+            proc_foley.telemetry().max_deesser_gr_db < 0.5,
+            "De-esser should not dull non-vocal paper rustling: gr={}",
+            proc_foley.telemetry().max_deesser_gr_db
+        );
     }
 }

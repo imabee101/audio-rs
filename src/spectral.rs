@@ -15,9 +15,11 @@ const LATE_REV_DELAY_HOPS: usize = 12; // ~32 ms early-to-late reverb boundary a
 
 #[derive(Clone, Copy, Debug)]
 pub struct SpectralFrameInfo {
-    /// Smoothed speech presence confidence in [0.0, 1.0].
+    /// Smoothed human vocal-cord speech presence confidence in [0.0, 1.0].
     pub speech_prob: f32,
-    /// Estimated wideband room noise floor in dBFS (e.g. -58.0).
+    /// Smoothed non-stationary tactile studio foley confidence (paper rustle, page turn, keyboard) in [0.0, 1.0].
+    pub foley_prob: f32,
+    /// Estimated wideband stationary room noise floor in dBFS (e.g. -58.0).
     pub noise_floor_db: f32,
 }
 
@@ -45,6 +47,7 @@ pub struct SpectralDenoiser {
     init_noise_psd: Vec<f32>,
     noise_psd: Vec<f32>,
     smoothed_psd: Vec<f32>,
+    prev_raw_psd: Vec<f32>,
     prev_clean_psd: Vec<f32>,
     gain_env: Vec<f32>,
 
@@ -64,6 +67,8 @@ pub struct SpectralDenoiser {
     // Time constants & band indices
     voice_bin_lo: usize,
     voice_bin_hi: usize,
+    foley_bin_lo: usize,
+    foley_bin_hi: usize,
     rev_decay: f32,
     gain_attack: f32,
     gain_release: f32,
@@ -71,6 +76,9 @@ pub struct SpectralDenoiser {
 
     // Exported telemetry
     speech_prob: f32,
+    foley_prob: f32,
+    vowel_hold_hops: usize,
+    max_vowel_hold_hops: usize,
     noise_floor_db: f32,
 }
 
@@ -100,6 +108,9 @@ impl SpectralDenoiser {
         // VAD triggers on high-frequency thermal mic hiss.
         let voice_bin_lo = ((115.0 / bin_hz).round() as usize).clamp(1, bins - 2);
         let voice_bin_hi = ((1550.0 / bin_hz).round() as usize).clamp(voice_bin_lo + 1, bins - 1);
+        // Studio foley band (700 Hz - 12 kHz): captures crisp paper rustles, page turns, and tactile transients
+        let foley_bin_lo = ((700.0 / bin_hz).round() as usize).clamp(1, bins - 2);
+        let foley_bin_hi = ((12000.0 / bin_hz).round() as usize).clamp(foley_bin_lo + 1, bins - 1);
 
         // Calibrated USB condenser room + capsule thermal noise prior (~ -57 dBFS wideband).
         let base_sigma2 = 10.0_f64.powf(-57.0 / 10.0);
@@ -136,6 +147,7 @@ impl SpectralDenoiser {
 
         let hop_sec = (hop as f64) / sample_rate;
         let subwin_len_frames = ((0.38 / hop_sec).round() as usize).max(16);
+        let max_vowel_hold_hops = ((0.18 / hop_sec).round() as usize).max(8); // 180 ms consonant attachment window
         let rev_decay = (-hop_sec / 0.055).exp() as f32; // ~55 ms energy decay (~380 ms RT60)
         let gain_attack = 1.0 - (-hop_sec / 0.0028).exp() as f32; // 2.8 ms fast consonant open
         let gain_release = 1.0 - (-hop_sec / 0.042).exp() as f32; // 42 ms silky decay
@@ -156,6 +168,7 @@ impl SpectralDenoiser {
             smooth_gain: vec![1.0; bins],
             noise_psd: init_noise_psd.clone(),
             smoothed_psd: init_noise_psd.clone(),
+            prev_raw_psd: init_noise_psd.clone(),
             prev_clean_psd: vec![0.0; bins],
             gain_env: vec![1.0; bins],
             subwin_min: vec![[0.0; NUM_MIN_SUBWINDOWS]; bins],
@@ -170,11 +183,16 @@ impl SpectralDenoiser {
             init_noise_psd,
             voice_bin_lo,
             voice_bin_hi,
+            foley_bin_lo,
+            foley_bin_hi,
             rev_decay,
             gain_attack,
             gain_release,
             bypass_gains: false,
             speech_prob: 0.0,
+            foley_prob: 0.0,
+            vowel_hold_hops: 0,
+            max_vowel_hold_hops,
             noise_floor_db: -60.0,
         };
         s.reset();
@@ -192,6 +210,7 @@ impl SpectralDenoiser {
         self.smooth_gain.fill(1.0);
         self.noise_psd.copy_from_slice(&self.init_noise_psd);
         self.smoothed_psd.copy_from_slice(&self.init_noise_psd);
+        self.prev_raw_psd.copy_from_slice(&self.init_noise_psd);
         self.prev_clean_psd.fill(0.0);
         self.gain_env.fill(1.0);
         for k in 0..self.bins {
@@ -205,6 +224,8 @@ impl SpectralDenoiser {
         self.hist_idx = 0;
         self.late_rev_psd.fill(0.0);
         self.speech_prob = 0.0;
+        self.foley_prob = 0.0;
+        self.vowel_hold_hops = 0;
         self.noise_floor_db = -60.0;
     }
 
@@ -217,6 +238,7 @@ impl SpectralDenoiser {
     pub fn frame_info(&self) -> SpectralFrameInfo {
         SpectralFrameInfo {
             speech_prob: self.speech_prob,
+            foley_prob: self.foley_prob,
             noise_floor_db: self.noise_floor_db,
         }
     }
@@ -264,30 +286,97 @@ impl SpectralDenoiser {
         self.fft.forward(&mut self.fft_re, &mut self.fft_im);
 
         if !self.bypass_gains {
-            // 3. Compute frame voiced-band SNR to estimate global speech presence confidence
+            // 3A. Compute vocal-core SNR (`speech_prob`) AND non-stationary spectral flux (`foley_prob`)
+            // so steady fan/capsule static is stripped while crisp paper rustles & tactile studio foley
+            // pass through naturally without watery artifacts or gating chop.
             let mut voice_pow_sum = 0.0f32;
             let mut voice_noise_sum = 0.0f32;
+            let mut voice_peak_bin = 0.0f32;
+            let voice_bin_count = (self.voice_bin_hi - self.voice_bin_lo + 1).max(1) as f32;
             for k in self.voice_bin_lo..=self.voice_bin_hi {
                 let p = self.fft_re[k] * self.fft_re[k] + self.fft_im[k] * self.fft_im[k];
                 voice_pow_sum += p;
                 voice_noise_sum += self.noise_psd[k];
+                if p > voice_peak_bin {
+                    voice_peak_bin = p;
+                }
+            }
+
+            let mut foley_pow_sum = 0.0f32;
+            let mut foley_flux_sum = 0.0f32;
+            let mut foley_noise_sum = 0.0f32;
+            let mut hf_only_pow = 0.0f32;
+            for k in self.foley_bin_lo..=self.foley_bin_hi {
+                let p = self.fft_re[k] * self.fft_re[k] + self.fft_im[k] * self.fft_im[k];
+                let prev_p = self.prev_raw_psd[k];
+                if p > self.noise_psd[k] * 4.5 {
+                    foley_flux_sum += (p - prev_p).max(0.0);
+                }
+                foley_pow_sum += p;
+                foley_noise_sum += self.noise_psd[k];
+                if k > self.voice_bin_hi {
+                    hf_only_pow += p;
+                }
             }
 
             let frame_voice_snr = voice_pow_sum / voice_noise_sum.max(1e-18);
-            // Unbiased noise PSD gives frame_voice_snr ~ 1.0 in silence, > 15..1000 in voiced speech.
-            // Smooth sigmoid mapping vocal-core SNR ratio [3.8 (~5.8 dB) .. 18.0 (~12.6 dB)] -> [0..1]
-            let inst_speech = ((frame_voice_snr - 3.8) / 14.2).clamp(0.0, 1.0);
-            if inst_speech > self.speech_prob {
-                self.speech_prob += 0.62 * (inst_speech - self.speech_prob);
-            } else {
-                self.speech_prob += 0.20 * (inst_speech - self.speech_prob);
+            // Harmonic crest factor in 115-1550 Hz: pitched vocal cords concentrate power into discrete
+            // harmonics (crest > 2.4) and carry strong low-mid energy relative to >1.6 kHz hiss/clatter.
+            let voice_mean_bin = voice_pow_sum / voice_bin_count;
+            let harmonic_crest = voice_peak_bin / voice_mean_bin.max(1e-20);
+            let vocal_body_dominance = voice_pow_sum / (hf_only_pow + 1e-18);
+
+            let is_pitched_vowel =
+                frame_voice_snr > 5.0 && harmonic_crest > 2.35 && vocal_body_dominance > 0.30;
+
+            if is_pitched_vowel {
+                self.vowel_hold_hops = self.max_vowel_hold_hops;
+            } else if self.vowel_hold_hops > 0 {
+                self.vowel_hold_hops -= 1;
             }
 
-            // Dynamic spectral floor & chi-square 95th-percentile oversubtraction:
-            // In pauses: oversub = 2.85 clamps >95% of random exponential noise spikes to g_floor (-24 dB).
-            // In speech: oversub relaxes to 1.55 with g_floor = -14.5 dB for 100% natural vocal formants.
-            let g_floor = 0.063 + 0.125 * self.speech_prob; // 0.063 (-24.0 dB) .. 0.188 (-14.5 dB)
-            let oversub_base = 2.85 - 1.30 * self.speech_prob;
+            // Speech confidence is active on pitched vowels AND attached consonants (S/SH/T/K within 180 ms of a vowel),
+            // while standalone paper rustling or keyboard typing (low harmonic crest / HF-heavy, no vowel context) stays 0!
+            let raw_snr_speech = ((frame_voice_snr - 4.2) / 14.0).clamp(0.0, 1.0);
+            let inst_speech = if is_pitched_vowel {
+                raw_snr_speech
+            } else if self.vowel_hold_hops > 0 {
+                // Attached sibilant/consonant within a spoken word
+                let foley_snr_now = foley_pow_sum / foley_noise_sum.max(1e-18);
+                let attached_cons = ((foley_snr_now - 3.0) / 10.0).clamp(0.0, 0.92);
+                raw_snr_speech.max(attached_cons)
+            } else {
+                0.0
+            };
+
+            if inst_speech > self.speech_prob {
+                self.speech_prob += 0.65 * (inst_speech - self.speech_prob);
+            } else {
+                self.speech_prob += 0.22 * (inst_speech - self.speech_prob);
+            }
+
+            let foley_snr = foley_pow_sum / foley_noise_sum.max(1e-18);
+            let foley_flux_ratio = foley_flux_sum / foley_noise_sum.max(1e-18);
+            // Stationary fan/hiss has foley_snr ~ 1.0 and foley_flux_ratio ~ 0.02 (with 4.5x bin gate).
+            // Rustling paper / page turns / keyboard foley have foley_snr > 3.8 AND transient flux > 1.8.
+            let snr_score = ((foley_snr - 3.6) / 8.0).clamp(0.0, 1.0);
+            let flux_score = ((foley_flux_ratio - 1.6) / 4.5).clamp(0.0, 1.0);
+            let inst_foley = if foley_snr > 3.2 {
+                (0.50 * snr_score + 0.50 * flux_score).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if inst_foley > self.foley_prob {
+                self.foley_prob += 0.68 * (inst_foley - self.foley_prob);
+            } else {
+                self.foley_prob += 0.14 * (inst_foley - self.foley_prob);
+            }
+
+            // Combined intentional acoustic activity (voice OR crisp studio foley) protects
+            // natural texture from aggressive oversubtraction while pure stationary noise is wiped.
+            let active_acoustic = self.speech_prob.max(0.82 * self.foley_prob);
+            let g_floor = 0.063 + 0.125 * active_acoustic; // 0.063 (-24.0 dB) .. 0.188 (-14.5 dB)
+            let oversub_base = 2.85 - 1.30 * active_acoustic;
 
             let advance_subwin = {
                 self.subwin_frame_count += 1;
@@ -303,6 +392,7 @@ impl SpectralDenoiser {
 
             for k in 0..bins {
                 let p = (self.fft_re[k] * self.fft_re[k] + self.fft_im[k] * self.fft_im[k]).max(1e-20);
+                self.prev_raw_psd[k] = p;
                 // Heavy time-smoothing (alpha=0.82) purely for stable Martin minimum-statistics tracking
                 let s_psd = 0.82 * self.smoothed_psd[k] + 0.18 * p;
                 self.smoothed_psd[k] = s_psd;
@@ -321,16 +411,11 @@ impl SpectralDenoiser {
                         min_est = v;
                     }
                 }
-                // Martin minimum-statistics bias correction factor for 4x140 frames of 0.82-smoothed PSD
                 let unbiased_min_psd = min_est * 2.55;
 
-                // Unbiased per-bin noise PSD update:
-                // 1. During silence/pauses (`speech_prob < 0.25`), symmetric update tracks true E[|X_k|^2]
-                //    with zero downward bias.
-                // 2. Continuous upward & downward drift toward `unbiased_min_psd` handles both clean studio
-                //    files (-80 dBFS) and rising fan/AC background noise during continuous speech.
+                // Unbiased stationary noise update: freeze symmetric fast update during BOTH speech and foley
                 let mut n_psd = self.noise_psd[k];
-                if self.speech_prob < 0.22 && p < n_psd * 5.5 {
+                if self.speech_prob < 0.22 && self.foley_prob < 0.22 && p < n_psd * 5.5 {
                     n_psd += 0.12 * (p - n_psd);
                 } else if unbiased_min_psd > n_psd {
                     n_psd += 0.04 * (unbiased_min_psd - n_psd);

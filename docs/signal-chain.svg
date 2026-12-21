@@ -40,18 +40,18 @@
   <g transform="translate(34, 114)">
     <rect width="176" height="74" rx="8" fill="#161f2e" stroke="#334155" stroke-width="1.2"/>
     <rect width="176" height="3" rx="1.5" fill="url(#cyan)"/>
-    <text x="14" y="24" fill="#f1f5f9" font-size="12.5" font-weight="700">1. Subsonic &amp; DC Guard</text>
-    <text x="14" y="43" fill="#94a3b8" font-size="11">16 Hz DC Blocker</text>
-    <text x="14" y="59" fill="#94a3b8" font-size="11">78 Hz 24 dB/oct HPF</text>
+    <text x="14" y="24" fill="#f1f5f9" font-size="12.5" font-weight="700">1. Subsonic &amp; Rotator</text>
+    <text x="14" y="43" fill="#94a3b8" font-size="11">78 Hz 24 dB/oct HPF</text>
+    <text x="14" y="59" fill="#94a3b8" font-size="11">175 Hz Phase Symmetrizer</text>
   </g>
   <line x1="210" y1="151" x2="232" y2="151" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
 
   <g transform="translate(236, 114)">
     <rect width="194" height="74" rx="8" fill="#161f2e" stroke="#334155" stroke-width="1.2"/>
     <rect width="194" height="3" rx="1.5" fill="url(#cyan)"/>
-    <text x="14" y="24" fill="#f1f5f9" font-size="12.5" font-weight="700">2. WOLA Spectral Denoiser</text>
-    <text x="14" y="43" fill="#94a3b8" font-size="11">Unbiased Min-Stats Floor</text>
-    <text x="14" y="59" fill="#94a3b8" font-size="11">+ Late-Reverb De-Room</text>
+    <text x="14" y="24" fill="#f1f5f9" font-size="12.5" font-weight="700">2. WOLA Denoise &amp; Foley</text>
+    <text x="14" y="43" fill="#94a3b8" font-size="11">Unbiased Min-Stats + Flux</text>
+    <text x="14" y="59" fill="#94a3b8" font-size="11">Foley vs. Hiss Separation</text>
   </g>
   <line x1="430" y1="151" x2="452" y2="151" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
 
@@ -117,9 +117,9 @@
   <g transform="translate(652, 234)">
     <rect width="174" height="74" rx="8" fill="#1c1917" stroke="#44403c" stroke-width="1.2"/>
     <rect width="174" height="3" rx="1.5" fill="url(#gold)"/>
-    <text x="14" y="24" fill="#fef3c7" font-size="12.5" font-weight="700">9. Presence &amp; De-Esser</text>
+    <text x="14" y="24" fill="#fef3c7" font-size="12.5" font-weight="700">9. Clack→Thock &amp; De-Ess</text>
     <text x="14" y="43" fill="#a8a29e" font-size="11">3.15k Presence + 10.8k Air</text>
-    <text x="14" y="59" fill="#a8a29e" font-size="11">4.7 kHz LR4 Split De-Ess</text>
+    <text x="14" y="59" fill="#a8a29e" font-size="11">Keyboard Thock &amp; Split De-Ess</text>
   </g>
   <line x1="826" y1="271" x2="846" y2="271" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
 

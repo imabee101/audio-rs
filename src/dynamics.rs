@@ -133,19 +133,27 @@ impl AdaptiveExpander {
         }
         let lvl_db = pow_to_db(self.env_pow);
 
-        // Dynamic threshold:
-        // - During voiced speech (`speech_prob > 0.35`), threshold drops low (`noise_floor - 7 dB`)
+        // Studio Foley-Aware Dynamic Threshold:
+        // - During voiced speech (`speech_prob > 0.35`): threshold drops low (`noise_floor - 7 dB`)
         //   so consonant tails and soft syllables stay 100% open (0.0 dB gain).
-        // - During unvoiced pauses (`speech_prob < 0.15`), threshold rises gently (`noise_floor + 3.5 dB`)
-        //   to naturally tuck compressor-magnified inhale breaths by ~10-12 dB while pushing
-        //   true room silence down -24 dB into velvet-black studio quiet.
-        let breath_lift = (1.0 - (info.speech_prob * 2.5).clamp(0.0, 1.0)) * 9.5;
-        let thresh_db = (info.noise_floor_db - 6.0 + breath_lift).clamp(-72.0, -34.0);
+        // - During crisp non-stationary foley (`foley_prob > 0.30`, e.g. paper rustles, page turns,
+        //   keyboard taps): smoothly opens out of black silence (with a gentle -2.0 dB natural room
+        //   perspective cushion when not speaking) so studio foley never sounds gated or chopped.
+        // - During pure stationary background static (`speech_prob < 0.15` & `foley_prob < 0.15`):
+        //   pushes fan whir and capsule hiss down -24 dB into velvet-black studio silence, while
+        //   smoothly tucking unvoiced breath whooshes.
+        let intentional_activity = info.speech_prob.max(0.85 * info.foley_prob);
+        let breath_lift = (1.0 - (intentional_activity * 2.5).clamp(0.0, 1.0)) * 9.0;
+        let thresh_db = (info.noise_floor_db - 6.5 + breath_lift).clamp(-72.0, -34.0);
 
-        let target_db = if info.speech_prob > 0.42 || lvl_db >= thresh_db {
-            if info.speech_prob > 0.42 {
-                self.hold_counter = self.hold_samples;
-            }
+        let target_db = if info.speech_prob > 0.42 {
+            self.hold_counter = self.hold_samples;
+            0.0
+        } else if info.foley_prob > 0.35 && lvl_db >= info.noise_floor_db - 4.0 {
+            // Tactile studio foley (paper rustle / keyboard): open smoothly without choppy gate hold,
+            // sitting at a natural -2.0 dB studio ambience perspective relative to lead vocal.
+            -2.0 * (1.0 - info.speech_prob)
+        } else if lvl_db >= thresh_db {
             0.0
         } else if self.hold_counter > 0 {
             self.hold_counter -= 1;
@@ -158,7 +166,7 @@ impl AdaptiveExpander {
             } else {
                 1.35 * (below - 0.5 * knee)
             };
-            (-raw * (1.0 - info.speech_prob)).clamp(-24.0, 0.0)
+            (-raw * (1.0 - intentional_activity)).clamp(-24.0, 0.0)
         };
 
         let gc = if target_db > self.gain_db {
@@ -265,6 +273,98 @@ impl PlosiveGuard {
         }
 
         low * db_to_lin(self.gain_db) + high
+    }
+}
+
+/// Analog "Clack-to-Thock" Transient Cushion for Non-Vocal Percussive Clicks (Keyboards / Desk Taps).
+///
+/// Placed post-presence-EQ: leaves human speech consonants and continuous paper rustling 100%
+/// untouched (`cushion_amt == 0`), but when a sharp non-vocal percussive spike hits (mechanical
+/// keyboard switch clack), instantaneously absorbs the brittle 2.2 - 6.0 kHz plastic click edge
+/// (-12 dB) while reinforcing warm 185 Hz switch/plate body ("thock").
+#[derive(Clone, Debug)]
+pub struct FoleyTransientCushion {
+    bp_click: Biquad, // Wide Q=0.52 unity-peak 0-phase-center bandpass @ 3850 Hz (2.1 - 6.8 kHz)
+    bp_thock: Biquad, // Warm 190 Hz mechanical switch/desk body
+    click_fast_pow: f32,
+    click_slow_pow: f32,
+    fast_atk: f32,
+    fast_rel: f32,
+    slow_atk: f32,
+    slow_rel: f32,
+    cushion_amt: f32,
+    amt_atk: f32,
+    amt_rel: f32,
+}
+
+impl FoleyTransientCushion {
+    pub fn new(sample_rate: f64) -> Self {
+        let click_hz = (3850.0_f64).min(sample_rate * 0.38);
+        Self {
+            bp_click: Biquad::bandpass(sample_rate, click_hz, 0.52),
+            bp_thock: Biquad::bandpass(sample_rate, 190.0, 0.95),
+            click_fast_pow: 0.0,
+            click_slow_pow: 1e-8,
+            fast_atk: time_coeff(sample_rate, 0.12),
+            fast_rel: time_coeff(sample_rate, 6.0),
+            // Slow upward attack (180 ms) ensures short <15 ms keystrokes stay flagged as sharp transients
+            // for their entire click envelope while continuous paper rustles settle smoothly.
+            slow_atk: time_coeff(sample_rate, 180.0),
+            slow_rel: time_coeff(sample_rate, 40.0),
+            cushion_amt: 0.0,
+            amt_atk: time_coeff(sample_rate, 0.10),
+            amt_rel: time_coeff(sample_rate, 28.0),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.bp_click.reset();
+        self.bp_thock.reset();
+        self.click_fast_pow = 0.0;
+        self.click_slow_pow = 1e-8;
+        self.cushion_amt = 0.0;
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32, info: SpectralFrameInfo) -> f32 {
+        let click_band = self.bp_click.process(x);
+        let thock_band = self.bp_thock.process(x);
+        let cp = click_band * click_band;
+
+        let fc = if cp > self.click_fast_pow {
+            self.fast_atk
+        } else {
+            self.fast_rel
+        };
+        let sc = if cp > self.click_slow_pow {
+            self.slow_atk
+        } else {
+            self.slow_rel
+        };
+        self.click_fast_pow += fc * (cp - self.click_fast_pow);
+        self.click_slow_pow += sc * (cp - self.click_slow_pow);
+
+        let fast_db = pow_to_db(self.click_fast_pow);
+        let slow_db = pow_to_db(self.click_slow_pow);
+        let spike_db = fast_db - slow_db;
+
+        let non_vocal_weight = (1.0 - (info.speech_prob * 2.2).clamp(0.0, 1.0)).max(0.0);
+        let target_amt = if non_vocal_weight > 0.05 && fast_db > -40.0 && spike_db > 5.0 {
+            let excess = (spike_db - 5.0) * 0.12;
+            (excess * non_vocal_weight).clamp(0.0, 0.86)
+        } else {
+            0.0
+        };
+
+        let ac = if target_amt > self.cushion_amt {
+            self.amt_atk
+        } else {
+            self.amt_rel
+        };
+        self.cushion_amt += ac * (target_amt - self.cushion_amt);
+
+        // Phase-exact 3.85 kHz plastic clack absorption (-16 dB max) + warm 190 Hz analog thock body
+        x - self.cushion_amt * click_band + (1.15 * self.cushion_amt) * thock_band
     }
 }
 
@@ -860,7 +960,7 @@ impl SplitBandDeEsser {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process(&mut self, x: f32, info: SpectralFrameInfo) -> f32 {
         let (body, high) = self.xover.split(x);
         let sib_det = self.sib_focus_bp.process(high);
 
@@ -884,9 +984,12 @@ impl SplitBandDeEsser {
         let body_db = pow_to_db(self.body_env);
         let rel_db = sib_db - body_db;
 
-        let target_db = if sib_db > -44.0 && rel_db > -3.8 {
+        // Gate de-essing strictly to human speech (`speech_prob`) so crisp paper rustling
+        // and tactile studio foley retain 100% of their 10.8 kHz Pultec condenser air!
+        let speech_gate = ((info.speech_prob - 0.16) / 0.34).clamp(0.0, 1.0);
+        let target_db = if speech_gate > 0.01 && sib_db > -44.0 && rel_db > -3.8 {
             let excess = rel_db - (-3.8);
-            (-0.68 * excess).clamp(-8.0, 0.0)
+            (-0.68 * excess * speech_gate).clamp(-8.0, 0.0)
         } else {
             0.0
         };

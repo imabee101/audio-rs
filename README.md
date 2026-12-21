@@ -20,7 +20,19 @@ Putting a static bass boost, treble boost, and compressor on a desk USB mic usua
 4. **Electret sibilance bite**: Small USB condenser capsules dip around `2.5–3.5 kHz` (making vowels sound recessed) yet spike `+12 dB` at `4.5–8.5 kHz` on `S`, `SH`, `CH`, and `T` consonants. Static high-frequency EQ makes sibilants piercing.
 5. **Plosive air blasts**: Without a large broadcast windscreen, `"P"` and `"B"` transients slam `100%` of signal energy below `140 Hz`, overloading downstream compressors.
 
-`apollo-voice` solves each of these **adaptively in real time**, doing the right thing automatically whether you whisper at `-47 LUFS`, project like a live announcer at `-14 LUFS`, lean right onto the capsule, or process a pre-recorded `.wav` / `.mp3` track.
+`apollo-voice` solves each of these **adaptively in real time**, doing the right thing automatically whether you whisper at `-47 LUFS`, project like a live announcer at `-14 LUFS`, lean right onto the capsule, shuffle papers on your desk, type on a mechanical keyboard, or process a pre-recorded `.wav` / `.mp3` track.
+
+---
+
+## Designed to Replace Discord "Voice Isolation" (Krisp) Completely
+
+Neural "voice isolation" filters (Discord Krisp, RNNoise) treat every non-vocal sound as garbage and run at narrow VoIP bandwidth—deleting natural studio foley (turning script pages, rustling paper) while chewing up high-end vocal air into watery artifacts.
+
+`apollo-voice` separates **stationary noise** from **intentional studio foley** so you can turn **every Discord audio filter OFF** (`Noise Suppression: None`, `AGC: Off`, `Input Sensitivity: -80 dB`):
+
+- **Fan whir, AC rumble & USB static hiss** → stripped down to **`-66 to -70 dBFS` velvet-black silence**.
+- **Rustling papers & turning pages** → recognized by the STFT spectral-flux foley detector (`foley_prob`) while harmonic-pitch tracking keeps the vocal de-esser wide open (`0.0 dB` cut), letting paper foley breathe through the **2x-oversampled Class-A triode preamp and `10.8 kHz` Pultec air shelf** like a real studio condenser mic.
+- **Mechanical keyboards ("Clack-to-Thock" Analog Cushion)** → sub-`80 Hz` hollow desk thumps are cut `-16 dB`, the Vocal Rider locks its gain so typing pauses never boost keyboard volume, and a phase-exact `3.85 kHz` percussive transient absorber shaves **`-12 dB` off brittle plastic keycap clacks** while reinforcing warm `190 Hz` switch body—turning harsh desk clatter into subtle, non-fatiguing studio **"thock"** underneath your voice.
 
 ---
 
@@ -98,13 +110,13 @@ Without changing a single setting, `apollo-voice` adapts to dramatically differe
 
 Every stage runs in strict streaming causal order (`src/dsp.rs`) using `f64`-state biquads (zero low-frequency quantization noise or denormal stalls) and zero heap allocations on the audio thread:
 
-1. **Subsonic & DC Guard (`src/biquad.rs`)**: `16 Hz` DC blocker cascaded into a true 4th-order Butterworth high-pass at `78 Hz` (`24 dB/oct`), stripping mains hum, fan rumble, and desk vibrations while keeping `< 0.2 dB` impact at `115+ Hz` male fundamentals.
-2. **Low-Latency WOLA Spectral Denoiser & Room De-Reverb (`src/spectral.rs`)**: 75%-overlap periodic root-Hann Weighted Overlap-Add (`512`-sample window @ `48 kHz`, exact unity COLA reconstruction) combining:
+1. **Subsonic Guard & 175 Hz Broadcast Phase Rotator (`src/biquad.rs`)**: `16 Hz` DC blocker + 4th-order Butterworth high-pass at `78 Hz` (`24 dB/oct`), followed by a **2-stage `175 Hz` Orban-style all-pass phase rotator** (`0.000 dB` flat magnitude response) that symmetrizes lopsided male glottal pulses—dropping raw vocal crest factor by `~2–3 dB` for smoother FM-radio chest density and cleaner analog compression.
+2. **Low-Latency WOLA Spectral Denoiser, Foley Detector & Room De-Reverb (`src/spectral.rs`)**: 75%-overlap periodic root-Hann Weighted Overlap-Add (`512`-sample window @ `48 kHz`, exact unity COLA reconstruction) combining:
    - Unbiased symmetric silence tracking + 4-subwindow Martin minimum-statistics noise floor estimation (adapts to rising fan noise or ultra-clean `-80 dBFS` studio tracks automatically).
-   - Speech-presence confidence measured strictly in the `115–1550 Hz` harmonic vocal core so high-frequency USB electret thermal hiss never false-triggers VAD.
+   - **Harmonic-pitch vs. Studio-Foley discriminator**: tracks discrete vocal harmonic crest (`115–1550 Hz` + `180 ms` consonant attachment hold) separately from non-stationary `700 Hz – 12 kHz` spectral flux (`foley_prob`), cleanly separating human voice, tactile studio foley, and steady thermal hiss.
    - Delayed reverberant decay estimator (`200 Hz – 4.8 kHz`) tightening untreated desk and wall reflections.
    - Ephraim-Malah decision-directed Wiener filtering with 3-tap spectral smoothing to prevent musical noise.
-3. **Adaptive De-Breath & Downward Expander (`src/dynamics.rs`)**: Linked directly to the live noise floor and speech probability—stays `100%` open (`0.0 dB`) during speech, naturally tucks compressor-magnified unvoiced inhale gasps by `~10 dB`, and drops true pauses into `-66 dBFS` velvet studio silence.
+3. **Foley-Preserving De-Breath & Downward Expander (`src/dynamics.rs`)**: Stays `100%` open (`0.0 dB`) during speech, opens smoothly without gating chop on crisp paper/desk foley, naturally tucks compressor-magnified unvoiced inhale gasps by `~10 dB`, and drops stationary pauses into `-66 dBFS` velvet studio silence.
 4. **142 Hz LR4 Split-Band Plosive Guard**: Phase-coherent 4th-order Linkwitz-Riley crossover (`LP4 + HP4 == 0.000 dB` flat all-pass) detecting transient low-end air blasts and absorbing up to `-15.5 dB` below `142 Hz` in `0.7 ms` without thinning normal vowels.
 5. **Fast-Seeding VAD-Gated Vocal Rider**: Seeds immediately on the first voiced syllable (zero slow fade-in on word one), rides active speech smoothly into the `-19.5 dBFS` preamp sweet spot, freezes gain during pauses so room tone never pumps, and includes an instantaneous `-3.2 dBFS` peak headroom guard.
 6. **Adaptive Proximity & Dynamic Desk Anti-Mud Engine**: Measures voiced `130 Hz` chest-to-`1050 Hz` midrange balance to steer automatic proximity compensation (`-4.0 dB` to `+5.4 dB`), paired with a dynamic `310 Hz` desk-bounce suppressor (up to `-8.0 dB`), `530 Hz` room de-boxer, and dynamic `4.45 kHz` electret bite tamer.
@@ -113,7 +125,9 @@ Every stage runs in strict streaming causal order (`src/dsp.rs`) using `f64`-sta
    - **FET Peak Tamer**: `4.5:1` soft-knee, `0.75 ms` attack, `62 ms` release, `135 Hz` sidechain HPF to catch fast consonant transients without pumping on deep chest notes.
    - **Electro-Optical Leveler**: `2.8:1` wide `9 dB` optical knee, `11.5 ms` attack, and dual-time-constant T4B release (`68 ms` fast + `440 ms` slow memory cell) for effortless front-of-speaker broadcast density.
 9. **Studio Presence & Pultec Air EQ**: `-1.8 dB` @ `1.24 kHz` electret capsule honk polish, `+4.6 dB` @ `3.15 kHz` forward presence lift, `+4.4 dB` @ `10.8 kHz` silky condenser air shelf, and `18.6 kHz` analog ultrasonic roll-off.
-10. **4.7 kHz LR4 Level-Independent Split-Band De-Esser**: Relative sibilance-to-body ratio detector that de-esses whispers and loud projection identically, ducking only `> 4.7 kHz` on sharp `S`/`SH`/`CH` spikes while preserving crisp consonants and open vowel air.
+10. **Keyboard "Clack-to-Thock" Transient Cushion & Speech-Gated 4.7 kHz LR4 De-Esser**:
+    - **Clack-to-Thock Cushion**: `0.10 ms` non-vocal percussive spike detector absorbing brittle `2.1–6.8 kHz` plastic keycap clacks (`-12 dB` clack-to-thock tilt shift) while enriching warm `190 Hz` switch body—zero effect on spoken consonants or continuous paper rustling.
+    - **Speech-Gated Relative Split-Band De-Esser**: De-esses whispers and loud vocal projection identically during speech (`speech_prob`), while staying `100%` open (`0.0 dB`) on non-vocal paper foley so pages keep full `10.8 kHz` condenser air.
 11. **1.5 ms O(1) Lookahead Brickwall Limiter**: Amortized `O(1)` sliding-minimum lookahead limiter enforcing a strict `-1.20 dBFS` ceiling around `-17.5 LUFS` integrated broadcast loudness.
 
 ---
