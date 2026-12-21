@@ -6,6 +6,7 @@
 //! - Strictly invariant to host buffer / quantum size (1 sample vs 64 vs 1024)
 
 use crate::biquad::{BroadcastPhaseRotator, ButterworthHp4, DcBlocker};
+use crate::depth::VoiceDepth;
 use crate::dynamics::{
     AdaptiveExpander, AdaptiveToneEngine, Fet1176Compressor, FoleyTransientCushion,
     LookaheadLimiter, OptoLa2aLeveler, PlosiveGuard, SplitBandDeEsser, StudioSculptEq,
@@ -55,6 +56,8 @@ pub struct ApolloProcessor {
     deesser: SplitBandDeEsser,
     // Stage 11: 1.5 ms Lookahead Brickwall Broadcast Limiter (-1.2 dBFS ceiling)
     limiter: LookaheadLimiter,
+    // Between stages 10 and 11: subtle pitch + formant lowering
+    depth: VoiceDepth,
 }
 
 impl ApolloProcessor {
@@ -77,6 +80,7 @@ impl ApolloProcessor {
             sculpt_eq: StudioSculptEq::new(sr),
             deesser: SplitBandDeEsser::new(sr),
             limiter: LookaheadLimiter::new(sr, -1.2),
+            depth: VoiceDepth::new(sr),
         }
     }
 
@@ -96,6 +100,7 @@ impl ApolloProcessor {
         self.sculpt_eq.reset();
         self.deesser.reset();
         self.limiter.reset();
+        self.depth.reset();
     }
 
     #[inline]
@@ -103,11 +108,13 @@ impl ApolloProcessor {
         self.sample_rate
     }
 
-    /// Exact algorithmic group delay of the linear lookahead stages (WOLA + Lookahead Limiter).
-    /// At 48 kHz: 511 + 72 = 583 samples (12.15 ms).
+    /// Nominal algorithmic delay: WOLA + voice depth + lookahead limiter.
+    /// At 48 kHz: 511 + 496 + 72 = 1079 samples (22.5 ms). The voice-depth part varies by a few ms.
     #[inline]
     pub fn latency_samples(&self) -> usize {
-        self.spectral.latency_samples() + self.limiter.latency_samples()
+        self.spectral.latency_samples()
+            + self.depth.latency_samples()
+            + self.limiter.latency_samples()
     }
 
     pub fn telemetry(&self) -> TelemetrySnapshot {
@@ -150,7 +157,7 @@ impl ApolloProcessor {
         // 4. Dynamic 142 Hz split-band Plosive Guard
         let x4 = self.plosive_guard.process(x3);
 
-        // 5. Intelligent VAD-gated Broadcast Vocal Rider (-19.5 dBFS target, locked during typing/paper)
+        // 5. VAD-gated Vocal Rider (-20.5 dBFS target, locked during typing/paper)
         let x5 = self.rider.process(x4, info);
 
         // 6. Adaptive Proximity Compensation + Dynamic 310 Hz De-Mud + 4.45 kHz Bite Tamer
@@ -172,7 +179,7 @@ impl ApolloProcessor {
             .process(self.foley_cushion.process(x9, info), info);
 
         // 11. 1.5 ms Lookahead Broadcast Brickwall Limiter (-1.2 dBFS ceiling)
-        self.limiter.process(x10)
+        self.limiter.process(self.depth.process(x10))
     }
 
     /// Processes a mono slice (safe even when `input` and `output` alias via in-place wrapper).

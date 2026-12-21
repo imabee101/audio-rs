@@ -2,8 +2,12 @@
 //! ITU-R BS.1770-4 loudness analyzer, real-time throughput benchmarker,
 //! and one-command PipeWire virtual microphone installer.
 
+use apollo_voice::monitor;
 use apollo_voice::wav::{read_audio_file, write_audio_file, AudioBuffer, WavBitDepth};
 use apollo_voice::{analyze_loudness, ApolloProcessor};
+mod install;
+mod live;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,15 +17,25 @@ use std::time::Instant;
 fn print_usage() {
     eprintln!(
         "\
-apollo-voice v1.0.0 — Zero-Knob Studio Broadcast Vocal Processor
+apollo-voice v1.1.0 — Zero-Knob Studio Broadcast Vocal Processor
 
 USAGE:
   apollo-voice process <input> <output> [--pcm24 | --pcm16 | --float32] [--mono]
   apollo-voice <input> <output>           (shorthand for `process`)
   apollo-voice analyze <file>             (ITU-R BS.1770-4 LUFS, noise floor & peak analysis)
   apollo-voice benchmark                  (CPU throughput & bit-exact determinism verification)
+  apollo-voice install-plugins            (install CLAP + VST3 plugins for DAWs, all systems)
+
+ macOS and Windows:
+  apollo-voice live [--input <mic>] [--output <device>]
+                                          (microphone -> virtual cable, for Discord, Zoom, etc.)
+  apollo-voice devices                    (list audio devices)
+
+ Linux:
   apollo-voice install-pipewire [source]  (install & activate live PipeWire studio virtual mic)
   apollo-voice uninstall-pipewire         (remove PipeWire virtual mic service & config)
+  apollo-voice listening [auto | headphones | speakers]
+                                          (show or set how you listen; default auto)
   apollo-voice status                     (inspect live PipeWire sources & virtual mic)
 
 SUPPORTED FORMATS:
@@ -347,17 +361,6 @@ fn detect_hardware_mic_node() -> Option<String> {
     None
 }
 
-fn find_built_ladspa_so() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("libapollo_voice.so"));
-        }
-    }
-    candidates.push(PathBuf::from("target/release/libapollo_voice.so"));
-    candidates.into_iter().find(|p| p.exists())
-}
-
 fn cmd_install_pipewire(args: &[String]) -> Result<(), String> {
     let target_source = if let Some(node) = args.first() {
         node.clone()
@@ -372,16 +375,12 @@ fn cmd_install_pipewire(args: &[String]) -> Result<(), String> {
     fs::create_dir_all(&ladspa_dir).map_err(|e| e.to_string())?;
     let plugin_so = ladspa_dir.join("libapollo_voice.so");
 
-    if let Some(built_so) = find_built_ladspa_so() {
-        if built_so != plugin_so {
-            fs::copy(&built_so, &plugin_so).map_err(|e| {
-                format!(
-                    "Failed to copy {} to {}: {e}",
-                    built_so.display(),
-                    plugin_so.display()
-                )
-            })?;
-        }
+    if let Ok(built_so) = install::find_library() {
+        // Rename into place: overwriting a library the live service has mapped can crash it.
+        let tmp = plugin_so.with_extension("new");
+        fs::copy(&built_so, &tmp)
+            .and_then(|_| fs::rename(&tmp, &plugin_so))
+            .map_err(|e| format!("Failed to install {}: {e}", plugin_so.display()))?;
     }
 
     if !plugin_so.exists() {
@@ -432,6 +431,7 @@ context.modules = [
             capture.props = {{
                 node.name      = "effect_input.apollo_broadcast"
                 node.passive   = true
+                node.group     = "apollo-voice"
                 target.object  = "{}"
                 audio.position = [ FL FR ]
             }}
@@ -439,14 +439,50 @@ context.modules = [
                 node.name        = "effect_output.apollo_broadcast"
                 media.class      = "Audio/Source"
                 audio.position   = [ FL FR ]
+                node.group       = "apollo-voice"
                 priority.session = 2500
+            }}
+        }}
+    }}
+    # Hears what the default output plays, to detect speakers and remove them from the mic.
+    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "Apollo Playback Reference"
+            media.name       = "Apollo Playback Reference"
+            filter.graph = {{
+                nodes = [
+                    {{
+                        type   = ladspa
+                        name   = reference
+                        plugin = "{}"
+                        label  = apollo_reference
+                    }}
+                ]
+                inputs  = [ "reference:Playback L" "reference:Playback R" ]
+                outputs = [ "reference:Silence L" "reference:Silence R" ]
+            }}
+            capture.props = {{
+                node.name           = "effect_input.apollo_reference"
+                node.passive        = true
+                node.group          = "apollo-voice"
+                stream.capture.sink = true
+                stream.monitor      = true
+                audio.position      = [ FL FR ]
+            }}
+            playback.props = {{
+                node.name        = "effect_output.apollo_reference"
+                node.passive     = true
+                node.autoconnect = false
+                node.group       = "apollo-voice"
+                audio.position   = [ FL FR ]
             }}
         }}
     }}
 ]
 "#,
         plugin_so.display(),
-        target_source
+        target_source,
+        plugin_so.display()
     );
 
     fs::write(&pw_conf_path, conf).map_err(|e| e.to_string())?;
@@ -521,6 +557,7 @@ fn cmd_status() -> Result<(), String> {
         .arg("status")
         .output()
         .map_err(|e| format!("Failed to run wpctl: {e}"))?;
+    println!("Listening on: {}\n", monitor::describe());
     let text = String::from_utf8_lossy(&out.stdout);
     println!("PipeWire Audio Sources & Apollo Virtual Microphone:");
     for line in text.lines() {
@@ -551,9 +588,20 @@ fn main() {
         "process" => cmd_process(&args[1..]),
         "analyze" => cmd_analyze(&args[1..]),
         "benchmark" | "bench" => cmd_benchmark(),
+        "install-plugins" => install::install(),
+        "live" => live::run(&args[1..]),
+        "devices" => live::list(),
+        "install-pipewire" | "uninstall-pipewire" | "status" | "listening" if !cfg!(target_os = "linux") => Err(
+            "PipeWire is Linux-only. Use `apollo-voice live` or `install-plugins` here.".into(),
+        ),
         "install-pipewire" => cmd_install_pipewire(&args[1..]),
         "uninstall-pipewire" => cmd_uninstall_pipewire(),
         "status" => cmd_status(),
+        "listening" => match args.get(1) {
+            Some(mode) => monitor::set_listening(mode),
+            None => Ok(()),
+        }
+        .map(|()| println!("Listening on: {}", monitor::describe())),
         _ if args.len() >= 2 => cmd_process(&args),
         other => {
             print_usage();

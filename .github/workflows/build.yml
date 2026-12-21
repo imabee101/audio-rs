@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x64, lib: libapollo_voice.so, exe: apollo-voice }
+          - { os: macos-14, name: macos-arm64, lib: libapollo_voice.dylib, exe: apollo-voice }
+          - { os: windows-latest, name: windows-x64, lib: apollo_voice.dll, exe: apollo-voice.exe }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Install the plugins and check the program starts
+        run: |
+          ./target/release/${{ matrix.exe }} install-plugins
+          ./target/release/${{ matrix.exe }} benchmark
+          ./target/release/${{ matrix.exe }} devices || true
+      - name: Verify macOS signatures
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --strict ~/Library/Audio/Plug-Ins/CLAP/"Apollo Voice.clap"
+          codesign --verify --strict ~/Library/Audio/Plug-Ins/VST3/"Apollo Voice.vst3"
+      - run: |
+          mkdir apollo-voice-${{ matrix.name }}
+          cp target/release/${{ matrix.exe }} target/release/${{ matrix.lib }} README.md LICENSE apollo-voice-${{ matrix.name }}/
+          tar -czf apollo-voice-${{ matrix.name }}.tar.gz apollo-voice-${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apollo-voice-${{ matrix.name }}
+          path: apollo-voice-${{ matrix.name }}.tar.gz

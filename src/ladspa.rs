@@ -4,6 +4,7 @@
 //! Zero control knobs required: 100% automatic studio broadcast vocal chain.
 
 use crate::dsp::ApolloProcessor;
+use crate::monitor::{self, Listener};
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -60,6 +61,7 @@ unsafe impl<const N: usize> Sync for PtrArray<N> {}
 
 struct ApolloStereoInstance {
     dsp: ApolloProcessor,
+    listener: Listener,
     in_l: *mut f32,
     in_r: *mut f32,
     out_l: *mut f32,
@@ -86,6 +88,7 @@ unsafe extern "C" fn instantiate_stereo(
         };
         let inst = Box::new(ApolloStereoInstance {
             dsp: ApolloProcessor::new(sr),
+            listener: Listener::new(sr),
             in_l: ptr::null_mut(),
             in_r: ptr::null_mut(),
             out_l: ptr::null_mut(),
@@ -135,13 +138,17 @@ unsafe extern "C" fn run_stereo(instance: LadspaHandle, sample_count: c_ulong) {
     let n = sample_count as usize;
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // Sample-by-sample read-before-write ensures 100% safety even when buffers alias in-place
+        inst.listener.begin(n);
         for i in 0..n {
             let l = *inst.in_l.add(i);
             let r = *inst.in_r.add(i);
-            let y = inst.dsp.process_sample(0.5 * (l + r));
+            // Speaker sound goes first; on headphones this returns its input unchanged.
+            let mic = inst.listener.process(0.5 * (l + r));
+            let y = inst.dsp.process_sample(mic);
             *inst.out_l.add(i) = y;
             *inst.out_r.add(i) = y;
         }
+        inst.listener.end();
     }));
 }
 
@@ -231,6 +238,48 @@ unsafe extern "C" fn cleanup_mono(instance: LadspaHandle) {
     }
 }
 
+// --- Playback Reference (feeds the stereo plugin above) ---
+//
+// PipeWire never runs a filter without outputs, so this one has two that stay silent.
+
+unsafe extern "C" fn instantiate_reference(
+    _descriptor: *const LadspaDescriptor,
+    _sample_rate: c_ulong,
+) -> LadspaHandle {
+    Box::into_raw(Box::new([ptr::null_mut::<LadspaData>(); 4])) as LadspaHandle
+}
+
+unsafe extern "C" fn connect_port_reference(
+    instance: LadspaHandle,
+    port: c_ulong,
+    data_location: *mut LadspaData,
+) {
+    if !instance.is_null() && port < 4 {
+        (*(instance as *mut [*mut LadspaData; 4]))[port as usize] = data_location;
+    }
+}
+
+unsafe extern "C" fn run_reference(instance: LadspaHandle, sample_count: c_ulong) {
+    if instance.is_null() {
+        return;
+    }
+    let [l, r, out_l, out_r] = *(instance as *const [*mut LadspaData; 4]);
+    if !l.is_null() && !r.is_null() {
+        monitor::publish(sample_count as usize, |i| (*l.add(i), *r.add(i)));
+    }
+    for out in [out_l, out_r] {
+        if !out.is_null() {
+            ptr::write_bytes(out, 0, sample_count as usize);
+        }
+    }
+}
+
+unsafe extern "C" fn cleanup_reference(instance: LadspaHandle) {
+    if !instance.is_null() {
+        drop(Box::from_raw(instance as *mut [*mut LadspaData; 4]));
+    }
+}
+
 // --- Static Descriptors ---
 
 const ZERO_HINT: LadspaPortRangeHint = LadspaPortRangeHint {
@@ -308,12 +357,42 @@ static MONO_DESCRIPTOR: LadspaDescriptor = LadspaDescriptor {
     cleanup: Some(cleanup_mono),
 };
 
+static REFERENCE_PORT_NAMES: PtrArray<4> = PtrArray([
+    c"Playback L".as_ptr(),
+    c"Playback R".as_ptr(),
+    c"Silence L".as_ptr(),
+    c"Silence R".as_ptr(),
+]);
+
+static REFERENCE_DESCRIPTOR: LadspaDescriptor = LadspaDescriptor {
+    unique_id: 0x4150_4C33,
+    label: c"apollo_reference".as_ptr(),
+    properties: LADSPA_PROPERTY_REALTIME | LADSPA_PROPERTY_HARD_RT_CAPABLE,
+    name: c"Apollo Playback Reference".as_ptr(),
+    maker: c"audio-rs".as_ptr(),
+    copyright: c"MIT".as_ptr(),
+    port_count: 4,
+    port_descriptors: STEREO_PORT_DESCRIPTORS.as_ptr(),
+    port_names: REFERENCE_PORT_NAMES.0.as_ptr(),
+    port_range_hints: STEREO_PORT_HINTS.as_ptr(),
+    implementation_data: ptr::null_mut(),
+    instantiate: Some(instantiate_reference),
+    connect_port: Some(connect_port_reference),
+    activate: None,
+    run: Some(run_reference),
+    run_adding: None,
+    set_run_adding_gain: None,
+    deactivate: None,
+    cleanup: Some(cleanup_reference),
+};
+
 /// Standard LADSPA 1.1 entry point discovered by PipeWire & Linux audio hosts.
 #[no_mangle]
 pub unsafe extern "C" fn ladspa_descriptor(index: c_ulong) -> *const LadspaDescriptor {
     match index {
         0 => &STEREO_DESCRIPTOR,
         1 => &MONO_DESCRIPTOR,
+        2 => &REFERENCE_DESCRIPTOR,
         _ => ptr::null(),
     }
 }

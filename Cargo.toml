@@ -1,8 +1,8 @@
 [package]
 name = "apollo-voice"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "Zero-knob, real-time PipeWire & bit-exact offline studio broadcast vocal processor in pure Rust"
+description = "Zero-knob studio vocal chain: CLAP, VST3 and LADSPA plugin, live microphone and file processor in pure Rust"
 license = "MIT"
 repository = "https://github.com/imabee101/audio-rs"
 readme = "README.md"
@@ -21,7 +21,7 @@ path = "src/main.rs"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+panic = "unwind" # plugin hosts must survive a panic
 strip = false
 
 [profile.test]

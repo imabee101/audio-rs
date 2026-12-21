@@ -2,11 +2,18 @@
 //! UA Apollo-style Studio Broadcast Vocal Processor.
 
 pub mod biquad;
+pub mod clap;
+pub mod depth;
 pub mod dsp;
 pub mod dynamics;
+pub mod echo;
 pub mod fft;
 pub mod ladspa;
+pub mod monitor;
+pub mod plugin;
+pub mod sinc;
 pub mod spectral;
+pub mod vst3;
 pub mod wav;
 
 pub use dsp::{ApolloProcessor, TelemetrySnapshot};
