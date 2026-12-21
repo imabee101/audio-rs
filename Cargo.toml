@@ -1,0 +1,28 @@
+[package]
+name = "apollo-voice"
+version = "1.0.0"
+edition = "2021"
+description = "Zero-knob, real-time PipeWire & bit-exact offline studio broadcast vocal processor in pure Rust"
+license = "MIT"
+repository = "https://github.com/imabee101/audio-rs"
+readme = "README.md"
+keywords = ["audio", "dsp", "pipewire", "ladspa", "voice"]
+categories = ["multimedia::audio", "command-line-utilities"]
+
+[lib]
+name = "apollo_voice"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "apollo-voice"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = false
+
+[profile.test]
+opt-level = 2
