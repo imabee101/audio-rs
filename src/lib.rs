@@ -44,7 +44,7 @@ pub fn analyze_loudness(samples: &[f32], sample_rate: u32) -> LoudnessReport {
 
     let sr = sample_rate as f64;
     // ITU-R BS.1770-4 Stage 1 acoustic head high-shelf (+4 dB @ ~1681 Hz) & Stage 2 RLB HPF (38 Hz)
-    let mut k_shelf = Biquad::high_shelf(sr, 1681.974_450_955_533, 0.707_175_236_955_419_6, 3.999_843_853_973_347);
+    let mut k_shelf = Biquad::high_shelf(sr, 1_681.974_450_955_533, 0.707_175_236_955_419_6, 3.999_843_853_973_347);
     let mut k_hpf = Biquad::highpass(sr, 38.135_470_876_024_44, 0.500_327_037_323_877_3);
 
     let mut peak = 0.0f64;

@@ -24,7 +24,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup component add clippy
+      - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Install the plugins and check the program starts
@@ -41,7 +43,7 @@ jobs:
           mkdir apollo-voice-${{ matrix.name }}
           cp target/release/${{ matrix.exe }} target/release/${{ matrix.lib }} README.md LICENSE apollo-voice-${{ matrix.name }}/
           tar -czf apollo-voice-${{ matrix.name }}.tar.gz apollo-voice-${{ matrix.name }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: apollo-voice-${{ matrix.name }}
           path: apollo-voice-${{ matrix.name }}.tar.gz

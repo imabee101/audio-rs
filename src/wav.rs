@@ -102,60 +102,60 @@ pub fn read_wav_native(path: &Path) -> Result<AudioBuffer, String> {
     match (fmt_tag, bits_per_sample) {
         (1, 8) => {
             for frame in raw.chunks_exact(frame_bytes) {
-                for c in 0..ch {
+                for (c, channel) in channels.iter_mut().enumerate().take(ch) {
                     let u = frame[c];
-                    channels[c].push(((u as f32) - 128.0) / 128.0);
+                    channel.push(((u as f32) - 128.0) / 128.0);
                 }
             }
         }
         (1, 16) => {
             let scale = 1.0 / 32768.0f32;
             for frame in raw.chunks_exact(frame_bytes) {
-                for c in 0..ch {
+                for (c, channel) in channels.iter_mut().enumerate().take(ch) {
                     let off = c * 2;
                     let s = i16::from_le_bytes([frame[off], frame[off + 1]]);
-                    channels[c].push((s as f32) * scale);
+                    channel.push((s as f32) * scale);
                 }
             }
         }
         (1, 24) => {
             let scale = 1.0 / 8_388_608.0f32;
             for frame in raw.chunks_exact(frame_bytes) {
-                for c in 0..ch {
+                for (c, channel) in channels.iter_mut().enumerate().take(ch) {
                     let off = c * 3;
                     let b0 = frame[off] as i32;
                     let b1 = (frame[off + 1] as i32) << 8;
                     let b2 = ((frame[off + 2] as i8) as i32) << 16;
                     let s = b0 | b1 | b2;
-                    channels[c].push((s as f32) * scale);
+                    channel.push((s as f32) * scale);
                 }
             }
         }
         (1, 32) => {
             let scale = 1.0 / 2_147_483_648.0f64;
             for frame in raw.chunks_exact(frame_bytes) {
-                for c in 0..ch {
+                for (c, channel) in channels.iter_mut().enumerate().take(ch) {
                     let off = c * 4;
                     let s = i32::from_le_bytes(frame[off..off + 4].try_into().unwrap());
-                    channels[c].push(((s as f64) * scale) as f32);
+                    channel.push(((s as f64) * scale) as f32);
                 }
             }
         }
         (3, 32) => {
             for frame in raw.chunks_exact(frame_bytes) {
-                for c in 0..ch {
+                for (c, channel) in channels.iter_mut().enumerate().take(ch) {
                     let off = c * 4;
                     let v = f32::from_le_bytes(frame[off..off + 4].try_into().unwrap());
-                    channels[c].push(if v.is_finite() { v } else { 0.0 });
+                    channel.push(if v.is_finite() { v } else { 0.0 });
                 }
             }
         }
         (3, 64) => {
             for frame in raw.chunks_exact(frame_bytes) {
-                for c in 0..ch {
+                for (c, channel) in channels.iter_mut().enumerate().take(ch) {
                     let off = c * 8;
                     let v = f64::from_le_bytes(frame[off..off + 8].try_into().unwrap());
-                    channels[c].push(if v.is_finite() { v as f32 } else { 0.0 });
+                    channel.push(if v.is_finite() { v as f32 } else { 0.0 });
                 }
             }
         }
@@ -234,10 +234,10 @@ fn parse_wav_bytes_stream(data: &[u8]) -> Result<AudioBuffer, String> {
     let frames = raw.len() / frame_bytes;
     let mut channels = vec![Vec::with_capacity(frames); num_channels];
     for frame in raw.chunks_exact(frame_bytes) {
-        for c in 0..num_channels {
+        for (c, channel) in channels.iter_mut().enumerate().take(num_channels) {
             let off = c * 4;
             let v = f32::from_le_bytes(frame[off..off + 4].try_into().unwrap());
-            channels[c].push(if v.is_finite() { v } else { 0.0 });
+            channel.push(if v.is_finite() { v } else { 0.0 });
         }
     }
 

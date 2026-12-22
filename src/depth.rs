@@ -295,7 +295,7 @@ mod tests {
             assert!(best.abs_diff(period) <= 2, "{f0} Hz: {best} vs {period}");
 
             let rms: Vec<f32> = s
-                .chunks_exact(2400)
+                .chunks(2400)
                 .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / 2400.0).sqrt())
                 .collect();
             let hi = rms.iter().cloned().fold(0.0, f32::max);

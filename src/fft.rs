@@ -56,8 +56,7 @@ impl Radix2Fft {
         debug_assert_eq!(re.len(), n);
         debug_assert_eq!(im.len(), n);
 
-        for i in 0..n {
-            let j = self.bit_rev[i];
+        for (i, &j) in self.bit_rev.iter().enumerate() {
             if i < j {
                 re.swap(i, j);
                 im.swap(i, j);

@@ -13,7 +13,7 @@ fn fast_log2(x: f32) -> f32 {
     let m = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000);
     let u = (m - 1.0) / (m + 1.0);
     let u2 = u * u;
-    let log2_m = 2.885_390_08 * u * (1.0 + u2 * (0.333_333_34 + 0.200_5 * u2));
+    let log2_m = 2.885_39 * u * (1.0 + u2 * (0.333_333_34 + 0.200_5 * u2));
     (exp as f32) + log2_m
 }
 

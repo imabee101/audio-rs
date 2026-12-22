@@ -387,6 +387,10 @@ static REFERENCE_DESCRIPTOR: LadspaDescriptor = LadspaDescriptor {
 };
 
 /// Standard LADSPA 1.1 entry point discovered by PipeWire & Linux audio hosts.
+///
+/// # Safety
+///
+/// Safe to call with any index. The host must use the descriptor as the LADSPA standard says.
 #[no_mangle]
 pub unsafe extern "C" fn ladspa_descriptor(index: c_ulong) -> *const LadspaDescriptor {
     match index {
