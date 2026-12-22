@@ -6,7 +6,7 @@ description = "Zero-knob studio vocal chain: CLAP, VST3 and LADSPA plugin, live 
 license = "MIT"
 repository = "https://github.com/imabee101/audio-rs"
 readme = "README.md"
-keywords = ["audio", "dsp", "pipewire", "ladspa", "voice"]
+keywords = ["audio", "dsp", "vst3", "clap", "voice"]
 categories = ["multimedia::audio", "command-line-utilities"]
 
 [lib]

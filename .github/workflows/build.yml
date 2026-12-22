@@ -17,14 +17,14 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-22.04, name: linux-x64, lib: libapollo_voice.so, exe: apollo-voice }
-          - { os: macos-14, name: macos-arm64, lib: libapollo_voice.dylib, exe: apollo-voice }
+          - { os: macos-latest, name: macos-arm64, lib: libapollo_voice.dylib, exe: apollo-voice }
           - { os: windows-latest, name: windows-x64, lib: apollo_voice.dll, exe: apollo-voice.exe }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Install the plugins and check the program starts

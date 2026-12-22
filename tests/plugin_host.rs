@@ -41,11 +41,15 @@ fn library() -> String {
     } else {
         "libapollo_voice.so"
     };
-    let deps: PathBuf = std::env::current_exe().unwrap().parent().unwrap().into();
-    // `deps/` always holds the copy built for this test run.
-    let path = [deps.join(name), deps.parent().unwrap().join(name)]
-        .into_iter()
-        .find(|p| p.exists())
+    // Older cargo puts this test and the library together in `deps/`. Newer cargo gives each
+    // its own `<hash>/out/`, side by side. Take the newest, which is the one built for this run.
+    let dir: PathBuf = std::env::current_exe().unwrap().parent().unwrap().into();
+    let units = dir.ancestors().nth(2).unwrap();
+    let siblings = std::fs::read_dir(units).unwrap().flatten().map(|e| e.path().join("out").join(name));
+    let newest = |p: &PathBuf| p.metadata().and_then(|m| m.modified()).ok();
+    let path = Some(dir.join(name))
+        .filter(|p| p.exists())
+        .or_else(|| siblings.filter(|p| p.exists()).max_by_key(newest))
         .expect("cdylib not built");
     path.to_str().unwrap().to_string()
 }

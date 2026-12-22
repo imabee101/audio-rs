@@ -6,7 +6,7 @@
 
 | | Linux x64 | macOS (Apple Silicon) | Windows x64 |
 | :--- | :---: | :---: | :---: |
-| Live microphone for Discord, Zoom, OBS | PipeWire, built in | `live` + virtual cable | `live` + virtual cable |
+| Live microphone for Discord, Zoom, OBS | yes, built in | `live` + virtual cable | `live` + virtual cable |
 | Speaker or headphone detection | yes | | |
 | CLAP and VST3 plugin for DAWs | yes | yes | yes |
 | LADSPA plugin | yes | | |
