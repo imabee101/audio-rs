@@ -109,7 +109,7 @@ impl ApolloProcessor {
     }
 
     /// Nominal algorithmic delay: WOLA + voice depth + lookahead limiter.
-    /// At 48 kHz: 511 + 496 + 72 = 1079 samples (22.5 ms). The voice-depth part varies by a few ms.
+    /// At 48 kHz: 127 + 224 + 72 = 423 samples (8.8 ms). The voice-depth part varies by a few ms.
     #[inline]
     pub fn latency_samples(&self) -> usize {
         self.spectral.latency_samples()

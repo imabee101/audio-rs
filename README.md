@@ -12,6 +12,8 @@
 | LADSPA plugin | yes | | |
 | File processing | yes | yes | yes |
 
+Have a HyperX SoloCast? [solocast-unlocked](https://github.com/imabee101/solocast-unlocked) adds custom firmware for it and runs this processing inside the microphone's own Linux audio node.
+
 Linux is what it is developed and used on. The macOS and Windows versions compile, but have not yet been tried on real machines.
 
 ![Apollo Studio Broadcast Vocal Pipeline](docs/signal-chain.svg)
@@ -55,6 +57,8 @@ This installs CLAP and VST3 for the current user. Rescan plugins in your audio a
 
 This finds your microphone, registers a user service, and adds **Apollo Studio Broadcast Mic (HyperX)** as a microphone in every app. `apollo-voice status` inspects it and `apollo-voice uninstall-pipewire` removes it.
 
+Install `rtkit` too, if your system does not have it. It gives audio realtime priority; without it, sound can crackle when the computer is busy.
+
 #### Speakers or Headphones
 
 This is automatic. It compares what the computer is playing with what the microphone hears:
@@ -85,7 +89,7 @@ apollo-voice live
 
 Choose the cable as the microphone in your app (`BlackHole 2ch`, or `CABLE Output`). The default microphone and the cable are picked automatically. To choose yourself, run `apollo-voice devices`, then `apollo-voice live --input "SoloCast" --output "Headphones"`. macOS asks once for microphone access.
 
-The chain itself adds about 22 ms of delay at 48 kHz. On macOS and Windows, device buffers add to that.
+The chain itself adds about 9 ms of delay at 48 kHz. On macOS and Windows, device buffers add to that.
 
 ### 2. Process a Recording
 
@@ -108,7 +112,7 @@ apollo-voice benchmark                              # 30s throughput + chunk-inv
 Everything runs in one pass, with no memory allocation on the audio thread:
 
 1. **Low Cut and Phase Rotator (`src/biquad.rs`)**: a 78 Hz high-pass at 24 dB per octave, then an all-pass stage that evens out lopsided voice peaks so compression works more gently.
-2. **Spectral Noise Reduction (`src/spectral.rs`)**: a 512-sample overlap-add Wiener filter with a fixed 17 dB floor, so the leftover room tone stays even. It tracks the noise floor continuously and tells pitched speech from paper, keys and desk thumps.
+2. **Spectral Noise Reduction (`src/spectral.rs`)**: a 512-sample overlap-add Wiener filter with a fixed 17 dB floor and a short output window (2.7 ms of delay), so the leftover room tone stays even. It tracks the noise floor continuously and tells pitched speech from paper, keys and desk thumps.
 3. **Ambience Contour (`src/dynamics.rs`)**: a fixed 4.5 dB offset on everything that is not speech, with a slow close. There is no gate.
 4. **Plosive Guard**: a 142 Hz split-band stage that catches P and B blasts and leaves normal vowels alone.
 5. **Vocal Rider**: sets level from clear on-mic speech only. A separate fast guard handles loud hits and recovers by itself.

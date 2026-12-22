@@ -17,7 +17,7 @@ use std::time::Instant;
 fn print_usage() {
     eprintln!(
         "\
-apollo-voice v1.1.0 — Zero-Knob Studio Broadcast Vocal Processor
+apollo-voice v1.2.0 — Zero-Knob Studio Broadcast Vocal Processor
 
 USAGE:
   apollo-voice process <input> <output> [--pcm24 | --pcm16 | --float32] [--mono]
@@ -406,7 +406,9 @@ context.spa-libs = {{
 }}
 
 context.modules = [
+    # Asks rtkit directly: the desktop portal can hand out a stale limit of zero.
     {{ name = libpipewire-module-rt
+        args = {{ rt.prio = 83 rtportal.enabled = false }}
         flags = [ ifexists nofail ]
     }}
     {{ name = libpipewire-module-protocol-native }}
@@ -531,6 +533,10 @@ WantedBy=default.target
     println!("  Service : {}", service_path.display());
     println!("  Target  : {}", target_source);
     println!("  Source  : Apollo Studio Broadcast Mic (HyperX) [effect_output.apollo_broadcast]");
+    let rtkit = Command::new("systemctl").args(["cat", "rtkit-daemon"]).output();
+    if !rtkit.is_ok_and(|o| o.status.success()) {
+        println!("\nTip: install `rtkit`. Without it, audio has no realtime priority and can crackle when the computer is busy.");
+    }
     Ok(())
 }
 

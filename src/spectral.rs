@@ -30,10 +30,13 @@ pub struct SpectralFrameInfo {
 pub struct SpectralDenoiser {
     fft: Radix2Fft,
     n: usize,
+    /// Output step. Gains are worked out on every second one, so the analysis runs every `n / 4`.
     hop: usize,
     bins: usize,
+    between: bool,
 
     window: Vec<f32>,
+    synthesis: Vec<f32>,
     in_ring: Vec<f32>,
     ola_ring: Vec<f32>,
     ring_pos: usize,
@@ -88,14 +91,28 @@ impl SpectralDenoiser {
 
     pub fn new(sample_rate: f64) -> Self {
         let n = Self::choose_fft_size(sample_rate);
-        let hop = n / 4;
+        let hop = n / 8;
+        let analysis_hop = 2 * hop;
         let bins = n / 2 + 1;
         let fft = Radix2Fft::new(n);
 
+        // Asymmetric windows: the analysis sees all `n` samples (full frequency resolution, same
+        // energy as a root-Hann), the synthesis only the newest `2 * hop`. Their product is a
+        // Hann window of that length, so frames still add up to exactly one, with half the delay.
         let mut window = vec![0.0f32; n];
-        for (i, w) in window.iter_mut().enumerate() {
-            let hann = 0.5 * (1.0 - (2.0 * PI * (i as f64) / (n as f64)).cos());
-            *w = hann.max(0.0).sqrt() as f32;
+        let mut synthesis = vec![0.0f32; n];
+        let (rise, tail) = (n - hop, n - 2 * hop);
+        for i in 0..n {
+            let product = |j: usize| 0.5 * (1.0 - (PI * j as f64 / hop as f64).cos());
+            let a = if i < rise {
+                (0.5 * (1.0 - (PI * i as f64 / rise as f64).cos())).max(0.0).sqrt()
+            } else {
+                product(i - tail).max(0.0).sqrt()
+            };
+            window[i] = a as f32;
+            if i > tail {
+                synthesis[i] = (product(i - tail) / a) as f32;
+            }
         }
 
         let bin_hz = sample_rate / (n as f64);
@@ -139,7 +156,7 @@ impl SpectralDenoiser {
             rev_weight_per_bin[k] = rw as f32;
         }
 
-        let hop_sec = (hop as f64) / sample_rate;
+        let hop_sec = (analysis_hop as f64) / sample_rate;
         let subwin_len_frames = ((0.40 / hop_sec).round() as usize).max(16);
         let max_vowel_hold_hops = ((0.18 / hop_sec).round() as usize).max(8);
         let rev_decay = (-hop_sec / 0.050).exp() as f32;
@@ -151,7 +168,9 @@ impl SpectralDenoiser {
             n,
             hop,
             bins,
+            between: false,
             window,
+            synthesis,
             in_ring: vec![0.0; n],
             ola_ring: vec![0.0; n],
             ring_pos: 0,
@@ -200,6 +219,7 @@ impl SpectralDenoiser {
         self.ola_ring.fill(0.0);
         self.ring_pos = 0;
         self.hop_count = 0;
+        self.between = false;
         self.fft_re.fill(0.0);
         self.fft_im.fill(0.0);
         self.raw_gain.fill(1.0);
@@ -228,7 +248,7 @@ impl SpectralDenoiser {
 
     #[inline]
     pub fn latency_samples(&self) -> usize {
-        self.n - 1
+        2 * self.hop - 1
     }
 
     #[inline]
@@ -258,10 +278,22 @@ impl SpectralDenoiser {
             self.process_stft_hop(oldest_pos, mask);
         }
 
-        let y = self.ola_ring[oldest_pos];
-        self.ola_ring[oldest_pos] = 0.0;
+        let out_pos = (oldest_pos + self.n - 2 * self.hop) & mask;
+        let y = self.ola_ring[out_pos];
+        self.ola_ring[out_pos] = 0.0;
         self.ring_pos = oldest_pos;
         y
+    }
+
+    #[inline]
+    fn apply_gain(&mut self, k: usize, g: f32) {
+        self.fft_re[k] *= g;
+        self.fft_im[k] *= g;
+        if k > 0 && k < self.bins - 1 {
+            let mirror = self.n - k;
+            self.fft_re[mirror] *= g;
+            self.fft_im[mirror] *= g;
+        }
     }
 
     fn process_stft_hop(&mut self, oldest_pos: usize, mask: usize) {
@@ -276,7 +308,15 @@ impl SpectralDenoiser {
 
         self.fft.forward(&mut self.fft_re, &mut self.fft_im);
 
-        if !self.bypass_gains {
+        let between = self.between;
+        self.between = !between;
+        if self.bypass_gains {
+            // nothing to apply
+        } else if between {
+            for k in 0..bins {
+                self.apply_gain(k, self.gain_env[k]);
+            }
+        } else {
             let mut voice_pow_sum = 0.0f32;
             let mut voice_noise_sum = 0.0f32;
             let mut voice_peak_bin = 0.0f32;
@@ -479,21 +519,15 @@ impl SpectralDenoiser {
                 self.prev_clean_psd[k] = clean_p;
                 self.clean_history[k][self.hist_idx] = clean_p;
 
-                self.fft_re[k] *= g;
-                self.fft_im[k] *= g;
-                if k > 0 && k < bins - 1 {
-                    let mirror = n - k;
-                    self.fft_re[mirror] *= g;
-                    self.fft_im[mirror] *= g;
-                }
+                self.apply_gain(k, g);
             }
             self.hist_idx = (self.hist_idx + 1) % LATE_REV_DELAY_HOPS;
         }
 
         self.fft.inverse(&mut self.fft_re, &mut self.fft_im);
-        for i in 0..n {
+        for i in n - 2 * self.hop..n {
             let idx = (oldest_pos + i) & mask;
-            self.ola_ring[idx] += 0.5 * self.window[i] * self.fft_re[i];
+            self.ola_ring[idx] += self.synthesis[i] * self.fft_re[i];
         }
     }
 }
@@ -507,7 +541,7 @@ mod tests {
         let mut dn = SpectralDenoiser::new(48000.0);
         dn.set_unity_test_mode(true);
         let lat = dn.latency_samples();
-        assert_eq!(lat, 511);
+        assert_eq!(lat, 127);
 
         let mut out = Vec::with_capacity(1024);
         for i in 0..1024 {
